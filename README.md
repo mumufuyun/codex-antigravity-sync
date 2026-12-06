@@ -6,7 +6,7 @@
 
 本项目采用 **星型总线（Hub-and-Spoke）+ Adapter 插件化架构**：
 - **中心共享状态（Hub）**：每个项目根目录下的纯 Markdown 目录 `.agent-context/`（`HANDOFF.md` + `DECISIONS.md` + `RECENT_ACTIVITY.md`），搭配统一核心引擎 `~/.agent-sync/sync_context.py`。
-- **薄适配器（Spokes）**：每个工具只需一个独立 Adapter 接入 `SessionStart`（开场注入）+ `Stop`（自动留痕）+ 全局规则 + `handoff` Skill，新增第 $N$ 个工具的复杂度是 **$O(1)$**。
+- **薄适配器（Spokes）**：每个工具只需一个独立 Adapter 接入 `SessionStart`（新会话开场注入）+ `UserPromptSubmit / PreInvocation`（老会话增量自动感知）+ `Stop`（自动留痕）+ 全局规则 + `handoff` Skill，新增第 $N$ 个工具的复杂度是 **$O(1)$**。
 - **开箱即用 + AI 自助扩展**：仓库自带标准 `SKILL.md` 和 `docs/ADDING_ADAPTERS.md`，其他用户既可以一键自动探测安装本机已装工具，也可以直接让自己的 Agent 读取 `SKILL.md` 为尚未内置的新工具（如 Claude Code、Cursor、WorkBuddy、OpenCode 等）自动编写 Adapter 接入同一套总线。
 
 ---
@@ -42,9 +42,11 @@
 ```
 
 ### 特性亮点
-- **手动精炼 + 自动兜底双保险**：
-  - 临时切走忘了总结：`Stop` Hook 自动提取本轮用户请求、结论和改动文件写入 `RECENT_ACTIVITY.md`，另一边新开会话由 `SessionStart` 自动注入。
-  - 重要节点收尾：喊一句“同步状态 / handoff”，触发各端统一的 `handoff` Skill 更新 `HANDOFF.md` 和 `DECISIONS.md`。
+- **新会话 + 老会话全覆盖（零冗余 Token）**：
+  - **新会话启动（`SessionStart`）**：自动注入 `HANDOFF.md` 与最近 5 条跨工具轨迹，并记录该会话的同步水位线（Watermark）。
+  - **老会话增量感知（`UserPromptSubmit` / `PreInvocation`）**：当你切回一个**已经开着的老会话（甚至很老的会话）**发消息时，自动比对水位线——**只有当其他工具刚刚产生新进展或更新了 `HANDOFF.md` 时，才会把新增 Delta 增量注入一次**；同一会话连续多轮对话零重复注入、零额外 Token 消耗。
+  - **离开自动留痕（`Stop`）**：每轮对话结束自动记录用户请求、处理结论和变动文件写入 `RECENT_ACTIVITY.md`。
+  - **重要节点精炼（`handoff` Skill）**：喊一句“同步状态 / handoff”，把核心决策与原因精炼写入 `HANDOFF.md` 和 `DECISIONS.md`。
 - **有 Git / 无 Git 通用，40 万+ 超大目录毫秒级响应**：
   - 优先从本轮会话的工具调用 / 文件追踪日志（`write_file` / `edit_file` / `apply_patch` / `file_history.tracked`）直接提取改动路径；
   - 有 Git 走 `git status`；无 Git 走按目录最新修改时间倒序的 0.35 秒限时扫描。
@@ -76,7 +78,7 @@ python3 scripts/install.py --doctor
 ```
 
 ### 各工具首次生效提示
-- **Codex Desktop App**：打开 **Settings → Hooks** 信任 `~/.codex/hooks.json`；频繁切换时保持 **Local** 模式（不要用 Worktree 隔离模式）。
+- **Codex Desktop App**：打开 **Settings → Hooks** 信任 `~/.codex/hooks.json` 中的 3 条规则（`SessionStart` / `UserPromptSubmit` / `Stop`）；频繁切换时保持 **Local** 模式（不要用 Worktree 隔离模式）。
 - **Antigravity**：新开会话自动启用 `cross-agent-sync` 插件（可在 Settings → Plugins 随时开关）。
 - **Kimi Code**：重启或新开会话即生效。
 - **DeepSeek Harness**：重启 DeepSeek Harness 加载 `cordis.patch.yml` 中的 `@deepseek-ai/dsh-hooks-codex` 即生效。
@@ -91,9 +93,8 @@ python3 scripts/install.py --doctor
 
 ## 日常使用 & 卸载
 
-- **临时切换**：直接切去另一个工具开新会话即可自动承接上下文。
+- **临时切换（新会话 / 老会话均可）**：直接切去另一个工具继续发消息即可——新会话由 `SessionStart` 注入，已打开的老会话由增量水位线自动感知其他工具的新进展。
 - **里程碑交接**：说 **“同步一下状态”** 或 **“做个 handoff”**。
-- **老会话中切回继续**：说 **“先看下其他工具刚才做到哪了，再继续”**。
 - **初始化单个工作区**：`python3 ~/.agent-sync/sync_context.py --init /path/to/project`
 - **卸载**：
   ```bash

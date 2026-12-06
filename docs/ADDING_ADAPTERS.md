@@ -11,7 +11,7 @@ Every agent can join the shared `.agent-context/` bus at the highest tier it sup
 | Tier | Required Agent Capability | What You Get |
 | :--- | :--- | :--- |
 | **Tier 1 (L1)** | Global/project `AGENTS.md` (or Rules) + `SKILL.md` | Agent reads `HANDOFF.md` / `RECENT_ACTIVITY.md` from all other tools and writes curated handoffs via `handoff` skill. |
-| **Tier 2 (L2)** | Lifecycle Hooks (`SessionStart` + `Stop`) | Full automatic activity capture on every turn and automatic startup context injection — zero manual reminders. |
+| **Tier 2 (L2)** | Lifecycle Hooks (`SessionStart` + `UserPromptSubmit`/`PreInvocation` + `Stop`) | Full automatic activity capture, startup injection, and incremental watermark delta catch-up for already-open/old sessions — zero manual reminders. |
 | **Tier 3 (L3)** | MCP only (no shell hooks) | Expose a thin MCP wrapper over `sync_context.py` for `read_context` and `record_handoff`. |
 
 ---

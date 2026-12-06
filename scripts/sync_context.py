@@ -42,6 +42,8 @@ ACTIVITY_FILE = "RECENT_ACTIVITY.md"
 STATE_FILE = ".sync_state.json"
 
 MAX_ACTIVITY_ENTRIES = 10
+MAX_ACTIVITY_SEQ = 12
+MAX_TRACKED_SESSIONS = 40
 INJECT_ACTIVITY_ENTRIES = 5
 MAX_HANDOFF_INJECT_CHARS = 4000
 MAX_ACTIVITY_INJECT_CHARS = 3500
@@ -289,6 +291,50 @@ def emit(output: Optional[str]) -> None:
         print(output)
 
 
+def get_handoff_mtime(ctx_dir: Path) -> float:
+    hp = ctx_dir / HANDOFF_FILE
+    if not hp.exists():
+        return 0.0
+    try:
+        return hp.stat().st_mtime
+    except Exception:
+        return 0.0
+
+
+def make_session_key(adapter: BaseAdapter, payload: Dict[str, Any], fallback_short_id: str = "") -> str:
+    sid = adapter.resolve_session_id(payload)
+    if sid == "unknown" and fallback_short_id:
+        sid = fallback_short_id
+    return f"{adapter.name}:{sid}"
+
+
+def update_session_watermark(
+    state: Dict[str, Any],
+    session_key: str,
+    rev: int,
+    handoff_mtime: float,
+    now_ts: float,
+) -> None:
+    if not session_key or session_key.endswith(":unknown"):
+        return
+    wms = state.get("session_watermarks")
+    if not isinstance(wms, dict):
+        wms = {}
+    wms[session_key] = {
+        "rev": rev,
+        "handoff_mtime": handoff_mtime,
+        "seen_at": now_ts,
+    }
+    if len(wms) > MAX_TRACKED_SESSIONS:
+        ordered = sorted(
+            wms.items(),
+            key=lambda kv: float(kv[1].get("seen_at", 0)) if isinstance(kv[1], dict) else 0.0,
+            reverse=True,
+        )
+        wms = dict(ordered[:MAX_TRACKED_SESSIONS])
+    state["session_watermarks"] = wms
+
+
 def handle_stop(payload: Dict[str, Any], adapter: BaseAdapter) -> None:
     if adapter.should_skip_stop(payload):
         emit(adapter.format_stop_output())
@@ -300,6 +346,7 @@ def handle_stop(payload: Dict[str, Any], adapter: BaseAdapter) -> None:
         return
 
     turn = adapter.extract_turn(payload, workspace, HOME)
+    session_key = make_session_key(adapter, payload, turn.session_short_id)
     now_ts = time.time()
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
 
@@ -311,6 +358,8 @@ def handle_stop(payload: Dict[str, Any], adapter: BaseAdapter) -> None:
         fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
         try:
             state = load_state(ctx_dir)
+            current_rev = int(state.get("revision") or 0)
+            handoff_mtime = get_handoff_mtime(ctx_dir)
             last_ts = float(state.get("last_sync_ts") or (now_ts - 1800))
             changed_files = detect_changed_files(
                 workspace,
@@ -320,12 +369,15 @@ def handle_stop(payload: Dict[str, Any], adapter: BaseAdapter) -> None:
 
             if not turn.user_prompt and not turn.assistant_summary and not changed_files:
                 state["last_sync_ts"] = now_ts
+                update_session_watermark(state, session_key, current_rev, handoff_mtime, now_ts)
                 save_state(ctx_dir, state)
                 emit(adapter.format_stop_output())
                 return
 
             turn_sig = f"{adapter.name}:{turn.session_short_id}:{turn.user_prompt[:80]}:{turn.assistant_summary[:80]}"
             if state.get("last_sig") == turn_sig and (now_ts - float(state.get("last_sync_ts") or 0)) < 60:
+                update_session_watermark(state, session_key, current_rev, handoff_mtime, now_ts)
+                save_state(ctx_dir, state)
                 emit(adapter.format_stop_output())
                 return
 
@@ -350,10 +402,28 @@ def handle_stop(payload: Dict[str, Any], adapter: BaseAdapter) -> None:
             act_content = ACTIVITY_HEADER.rstrip() + "\n\n" + "\n\n".join(updated_entries) + "\n"
             act_path.write_text(act_content, encoding="utf-8")
 
+            next_rev = current_rev + 1
+            seq = state.get("activity_seq")
+            if not isinstance(seq, list):
+                seq = []
+            seq.insert(
+                0,
+                {
+                    "rev": next_rev,
+                    "session_key": session_key,
+                    "agent": adapter.display_name,
+                    "entry": new_entry,
+                },
+            )
+            state["activity_seq"] = seq[:MAX_ACTIVITY_SEQ]
+            state["revision"] = next_rev
+            state["handoff_mtime"] = handoff_mtime
             state["last_sync_ts"] = now_ts
             state["last_agent"] = adapter.display_name
             state["last_session"] = turn.session_short_id
+            state["last_session_key"] = session_key
             state["last_sig"] = turn_sig
+            update_session_watermark(state, session_key, next_rev, handoff_mtime, now_ts)
             save_state(ctx_dir, state)
         finally:
             fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
@@ -361,22 +431,30 @@ def handle_stop(payload: Dict[str, Any], adapter: BaseAdapter) -> None:
     emit(adapter.format_stop_output())
 
 
-def build_startup_context(workspace: Path) -> Optional[str]:
+def read_handoff_snippet(ctx_dir: Path) -> Optional[str]:
+    handoff_path = ctx_dir / HANDOFF_FILE
+    if not handoff_path.exists():
+        return None
+    txt = handoff_path.read_text(encoding="utf-8", errors="ignore").strip()
+    if not txt:
+        return None
+    if len(txt) > MAX_HANDOFF_INJECT_CHARS:
+        txt = txt[:MAX_HANDOFF_INJECT_CHARS].rstrip() + "\n\n...(已截断，完整内容请直接读取 `.agent-context/HANDOFF.md`)"
+    return txt
+
+
+def build_startup_context(workspace: Path, title_prefix: str = "[Cross-Agent Context Sync | 多 Agent 共享工作区上下文]") -> Optional[str]:
     ctx_dir = workspace / CONTEXT_DIR_NAME
     if not ctx_dir.exists() or not ctx_dir.is_dir():
         return None
 
     sections: List[str] = []
-    handoff_path = ctx_dir / HANDOFF_FILE
     activity_path = ctx_dir / ACTIVITY_FILE
     decisions_path = ctx_dir / DECISIONS_FILE
 
-    if handoff_path.exists():
-        txt = handoff_path.read_text(encoding="utf-8", errors="ignore").strip()
-        if txt:
-            if len(txt) > MAX_HANDOFF_INJECT_CHARS:
-                txt = txt[:MAX_HANDOFF_INJECT_CHARS].rstrip() + "\n\n...(已截断，完整内容请直接读取 `.agent-context/HANDOFF.md`)"
-            sections.append(f"## 当前交接单 (`.agent-context/HANDOFF.md`)\n\n{txt}")
+    handoff_txt = read_handoff_snippet(ctx_dir)
+    if handoff_txt:
+        sections.append(f"## 当前交接单 (`.agent-context/HANDOFF.md`)\n\n{handoff_txt}")
 
     if activity_path.exists():
         entries = parse_activity_entries(activity_path.read_text(encoding="utf-8", errors="ignore"))
@@ -396,7 +474,7 @@ def build_startup_context(workspace: Path) -> Optional[str]:
     if decisions_path.exists() and decisions_path.stat().st_size > 120:
         footer_notes.append("如需查阅历史重大约定，可按需读取 `.agent-context/DECISIONS.md`。")
 
-    header = "[Cross-Agent Context Sync | 多 Agent 共享工作区上下文]\n" + "\n".join(footer_notes)
+    header = f"{title_prefix}\n" + "\n".join(footer_notes)
     return header + "\n\n" + "\n\n---\n\n".join(sections)
 
 
@@ -405,8 +483,110 @@ def handle_session_start(payload: Dict[str, Any], adapter: BaseAdapter) -> None:
     if not workspace:
         emit(adapter.format_session_start(None))
         return
+
+    ctx_dir = workspace / CONTEXT_DIR_NAME
     context_text = build_startup_context(workspace)
+
+    # Record watermark so the very first user prompt does not re-inject the same context
+    if ctx_dir.exists() and ctx_dir.is_dir():
+        session_key = make_session_key(adapter, payload)
+        lock_path = ctx_dir / ".sync.lock"
+        with open(lock_path, "w", encoding="utf-8") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                state = load_state(ctx_dir)
+                current_rev = int(state.get("revision") or 0)
+                handoff_mtime = get_handoff_mtime(ctx_dir)
+                update_session_watermark(state, session_key, current_rev, handoff_mtime, time.time())
+                save_state(ctx_dir, state)
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
     emit(adapter.format_session_start(context_text))
+
+
+def handle_prompt_sync(payload: Dict[str, Any], adapter: BaseAdapter) -> None:
+    """Incremental catch-up for already-open/old sessions before handling a new user prompt.
+
+    Zero-cost no-op unless another session/tool updated `.agent-context/` since
+    this session's last watermark.
+    """
+    workspace = is_safe_workspace(adapter.resolve_cwd(payload))
+    if not workspace:
+        emit(adapter.format_prompt_sync(None))
+        return
+
+    ctx_dir = workspace / CONTEXT_DIR_NAME
+    if not ctx_dir.exists() or not ctx_dir.is_dir():
+        emit(adapter.format_prompt_sync(None))
+        return
+
+    session_key = make_session_key(adapter, payload)
+    delta_text: Optional[str] = None
+    lock_path = ctx_dir / ".sync.lock"
+
+    with open(lock_path, "w", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            state = load_state(ctx_dir)
+            current_rev = int(state.get("revision") or 0)
+            handoff_mtime = get_handoff_mtime(ctx_dir)
+            wms = state.get("session_watermarks")
+            wm = wms.get(session_key) if isinstance(wms, dict) else None
+
+            if wm is None:
+                # Old/pre-existing session that never saw `.agent-context/` yet
+                act_path = ctx_dir / ACTIVITY_FILE
+                has_activity = act_path.exists() and bool(
+                    parse_activity_entries(act_path.read_text(encoding="utf-8", errors="ignore"))
+                )
+                handoff_txt = read_handoff_snippet(ctx_dir) or ""
+                has_curated_handoff = bool(handoff_txt) and "（待补充：当前正在推进的核心目标）" not in handoff_txt
+                if has_activity or has_curated_handoff:
+                    delta_text = build_startup_context(
+                        workspace,
+                        title_prefix="[Cross-Agent Catch-Up Sync | 老会话首次自动对齐共享工作区上下文]",
+                    )
+            else:
+                wm_rev = int(wm.get("rev") or 0)
+                wm_handoff_mtime = float(wm.get("handoff_mtime") or 0.0)
+                handoff_changed = handoff_mtime > (wm_handoff_mtime + 0.01)
+
+                seq = state.get("activity_seq")
+                new_entries: List[str] = []
+                if isinstance(seq, list) and current_rev > wm_rev:
+                    for item in seq:
+                        if not isinstance(item, dict):
+                            continue
+                        if int(item.get("rev") or 0) > wm_rev and item.get("session_key") != session_key:
+                            entry = item.get("entry")
+                            if isinstance(entry, str) and entry.strip():
+                                new_entries.append(entry.strip())
+
+                if new_entries or handoff_changed:
+                    sections: List[str] = []
+                    if handoff_changed:
+                        htxt = read_handoff_snippet(ctx_dir)
+                        if htxt:
+                            sections.append(f"## 已更新的交接单 (`.agent-context/HANDOFF.md`)\n\n{htxt}")
+                    if new_entries:
+                        selected = "\n\n".join(new_entries[:INJECT_ACTIVITY_ENTRIES])
+                        if len(selected) > MAX_ACTIVITY_INJECT_CHARS:
+                            selected = selected[:MAX_ACTIVITY_INJECT_CHARS].rstrip() + "\n\n...(更多见 `.agent-context/RECENT_ACTIVITY.md`)"
+                        sections.append(f"## 其他工具在你上次交互后的新增进展\n\n{selected}")
+                    if sections:
+                        header = (
+                            "[Cross-Agent Incremental Sync | 检测到其他工具刚刚更新了共享工作区上下文]\n"
+                            "请结合以下新增进展继续当前任务，避免覆盖或重复其他工具刚完成的工作："
+                        )
+                        delta_text = header + "\n\n" + "\n\n---\n\n".join(sections)
+
+            update_session_watermark(state, session_key, current_rev, handoff_mtime, time.time())
+            save_state(ctx_dir, state)
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+    emit(adapter.format_prompt_sync(delta_text))
 
 
 def init_workspace(workspace_str: str, agent_label: str = "Cross-Agent Sync") -> None:
@@ -435,7 +615,7 @@ def main() -> None:
     valid_names = [a.name for a in BUILTIN_ADAPTERS]
     parser = argparse.ArgumentParser(description="Universal cross-agent context sync hub")
     parser.add_argument("--agent", help=f"Invoking agent adapter ({', '.join(valid_names)})")
-    parser.add_argument("--event", choices=["SessionStart", "Stop"], help="Lifecycle event")
+    parser.add_argument("--event", choices=["SessionStart", "PromptSync", "Stop"], help="Lifecycle event")
     parser.add_argument("--init", metavar="DIR", help="Initialize .agent-context/ in a workspace")
     args = parser.parse_args()
 
@@ -452,12 +632,19 @@ def main() -> None:
         payload = read_stdin_json()
         if args.event == "SessionStart":
             handle_session_start(payload, adapter)
+        elif args.event == "PromptSync":
+            handle_prompt_sync(payload, adapter)
         elif args.event == "Stop":
             handle_stop(payload, adapter)
     except Exception as e:
         log_error(f"Unhandled error ({args.agent}/{args.event}): {e}")
         if adapter:
-            emit(adapter.format_stop_output() if args.event == "Stop" else adapter.format_session_start(None))
+            if args.event == "Stop":
+                emit(adapter.format_stop_output())
+            elif args.event == "PromptSync":
+                emit(adapter.format_prompt_sync(None))
+            else:
+                emit(adapter.format_session_start(None))
         sys.exit(0)
 
 

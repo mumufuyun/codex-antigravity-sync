@@ -211,6 +211,15 @@ def merge_codex_style_hooks(
             }
         ],
     }
+    prompt_group = {
+        "hooks": [
+            {
+                "type": "command",
+                "command": f"python3 {sync_script} --agent {agent_name} --event PromptSync",
+                "timeout": 10,
+            }
+        ],
+    }
     stop_group = {
         "hooks": [
             {
@@ -221,7 +230,11 @@ def merge_codex_style_hooks(
         ],
     }
 
-    for event_name, new_group in (("SessionStart", start_group), ("Stop", stop_group)):
+    for event_name, new_group in (
+        ("SessionStart", start_group),
+        ("UserPromptSubmit", prompt_group),
+        ("Stop", stop_group),
+    ):
         existing = hooks_map.get(event_name)
         if not isinstance(existing, list):
             existing = []
@@ -273,6 +286,13 @@ class BaseAdapter:
         cwd = payload.get("cwd")
         return cwd.strip() if isinstance(cwd, str) and cwd.strip() else None
 
+    def resolve_session_id(self, payload: Dict[str, Any]) -> str:
+        for key in ("session_id", "sessionId", "conversationId", "conversation_id"):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()[:16]
+        return "unknown"
+
     def should_skip_stop(self, payload: Dict[str, Any]) -> bool:
         return bool(payload.get("stop_hook_active"))
 
@@ -286,6 +306,19 @@ class BaseAdapter:
             {
                 "hookSpecificOutput": {
                     "hookEventName": "SessionStart",
+                    "additionalContext": context_text,
+                }
+            },
+            ensure_ascii=False,
+        )
+
+    def format_prompt_sync(self, context_text: Optional[str]) -> Optional[str]:
+        if not context_text:
+            return None
+        return json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
                     "additionalContext": context_text,
                 }
             },

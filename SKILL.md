@@ -17,10 +17,10 @@ Keep active context, architectural decisions, and recent turn history aligned wh
 
 | Adapter Key | Tool | Auto-Detection | Sync Capabilities |
 | :--- | :--- | :--- | :--- |
-| `agy` (`antigravity`) | **Google Antigravity** | `~/.gemini/config` or `~/.gemini/antigravity` | Native global plugin (`SessionStart` + `Stop` + `AGENTS.md` + `handoff` skill) |
-| `codex` | **OpenAI Codex (Desktop / CLI)** | `~/.codex` | `~/.codex/hooks.json` (`SessionStart` + `Stop`) + `AGENTS.md` + `handoff` skill |
-| `kimi` (`kimi-code`) | **Kimi Code (Desktop / CLI)** | `~/.kimi-code` | `~/.kimi-code/config.toml` `[[hooks]]` (`SessionStart` + `Stop` + `wire.jsonl` parser) + `AGENTS.md` + `handoff` skill |
-| `dsh` (`deepseek-harness`) | **DeepSeek Harness (Desktop / CLI)** | `~/.dsh` | Built-in `@deepseek-ai/dsh-hooks-codex` via `cordis.patch.yml` + `~/.dsh/hooks.json` + `AGENTS.md` + `handoff` skill |
+| `agy` (`antigravity`) | **Google Antigravity** | `~/.gemini/config` or `~/.gemini/antigravity` | Native global plugin (`SessionStart` + `PreInvocation` delta + `Stop` + `AGENTS.md` + `handoff` skill) |
+| `codex` | **OpenAI Codex (Desktop / CLI)** | `~/.codex` | `~/.codex/hooks.json` (`SessionStart` + `UserPromptSubmit` delta + `Stop`) + `AGENTS.md` + `handoff` skill |
+| `kimi` (`kimi-code`) | **Kimi Code (Desktop / CLI)** | `~/.kimi-code` | `~/.kimi-code/config.toml` `[[hooks]]` (`SessionStart` + `UserPromptSubmit` delta + `Stop` + `wire.jsonl` parser) + `AGENTS.md` + `handoff` skill |
+| `dsh` (`deepseek-harness`) | **DeepSeek Harness (Desktop / CLI)** | `~/.dsh` | Built-in `@deepseek-ai/dsh-hooks-codex` via `cordis.patch.yml` + `~/.dsh/hooks.json` (`SessionStart` + `UserPromptSubmit` delta + `Stop`) + `AGENTS.md` + `handoff` skill |
 
 ## Workflow 1: Connect Supported Agents on a User's Machine
 
@@ -47,7 +47,7 @@ python3 scripts/install.py --uninstall
 ```
 
 ### Post-Install Steps by Tool
-- **Codex Desktop App**: Open **Settings -> Hooks** and approve `~/.codex/hooks.json` (`SessionStart` + `Stop`). Keep Codex in **Local** mode (not isolated Worktree mode) when switching back and forth.
+- **Codex Desktop App**: Open **Settings -> Hooks** and approve `~/.codex/hooks.json` (`SessionStart`, `UserPromptSubmit`, and `Stop`). Keep Codex in **Local** mode (not isolated Worktree mode) when switching back and forth.
 - **Antigravity**: Auto-loads `~/.gemini/config/plugins/cross-agent-sync/` on the next session.
 - **Kimi Code**: Open a new session (or restart Kimi Code) so `~/.kimi-code/config.toml` `[[hooks]]` activates.
 - **DeepSeek Harness**: Restart DeepSeek Harness so `cordis.patch.yml` loads `@deepseek-ai/dsh-hooks-codex`.
@@ -64,6 +64,5 @@ When a user asks to connect an agent not yet in `scripts/adapters/` (for example
 
 ## Workflow 3: Daily Cross-Agent Usage
 
-- **Ad-hoc switches**: Just switch tools and open a new session — `SessionStart` injects `.agent-context/HANDOFF.md` and the latest 5 turns from `.agent-context/RECENT_ACTIVITY.md`.
+- **Ad-hoc switches (new or old sessions)**: Just switch tools and send your next prompt — new sessions inject via `SessionStart`, and already-open/old sessions automatically receive only new cross-tool deltas via `UserPromptSubmit` / `PreInvocation` watermarks (zero extra tokens when nothing changed).
 - **Milestone handoffs**: Say *"handoff"* / *"sync state"* / *"同步状态"* to invoke the bundled `handoff` skill (`skills/handoff/SKILL.md`), updating `.agent-context/HANDOFF.md` and `.agent-context/DECISIONS.md`.
-- **Resuming an already-open thread**: Ask the agent to read `.agent-context/HANDOFF.md` and `.agent-context/RECENT_ACTIVITY.md` first.

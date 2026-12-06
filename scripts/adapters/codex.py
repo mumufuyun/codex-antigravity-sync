@@ -252,14 +252,26 @@ class CodexAdapter(BaseAdapter):
 
         if config_toml.exists():
             toml_txt = config_toml.read_text(encoding="utf-8", errors="ignore")
-            if "hooks.json:session_start" in toml_txt and "hooks.json:stop" in toml_txt:
-                results.append(CheckResult("Codex hooks trust state", "OK", "trusted in config.toml"))
+            trusted_start = "hooks.json:session_start" in toml_txt
+            trusted_prompt = "hooks.json:user_prompt_submit" in toml_txt
+            trusted_stop = "hooks.json:stop" in toml_txt
+            if trusted_start and trusted_prompt and trusted_stop:
+                results.append(CheckResult("Codex hooks trust state", "OK", "all 3 hooks trusted in config.toml"))
             else:
+                missing = [
+                    name
+                    for name, ok in (
+                        ("SessionStart", trusted_start),
+                        ("UserPromptSubmit", trusted_prompt),
+                        ("Stop", trusted_stop),
+                    )
+                    if not ok
+                ]
                 results.append(
                     CheckResult(
                         "Codex hooks trust state",
                         "WARN",
-                        "not yet trusted -> open Codex Desktop App -> Settings -> Hooks to approve",
+                        f"pending trust for {', '.join(missing)} -> open Codex Settings -> Hooks to approve",
                     )
                 )
         else:

@@ -115,6 +115,9 @@ class AntigravityAdapter(BaseAdapter):
             ensure_ascii=False,
         )
 
+    def format_prompt_sync(self, context_text: Optional[str]) -> Optional[str]:
+        return self.format_session_start(context_text)
+
     def format_stop_output(self) -> Optional[str]:
         return "{}"
 
@@ -144,6 +147,13 @@ class AntigravityAdapter(BaseAdapter):
                     {
                         "type": "command",
                         "command": f"python3 {sync_script} --agent agy --event SessionStart",
+                        "timeout": 10,
+                    }
+                ],
+                "PreInvocation": [
+                    {
+                        "type": "command",
+                        "command": f"python3 {sync_script} --agent agy --event PromptSync",
                         "timeout": 10,
                     }
                 ],

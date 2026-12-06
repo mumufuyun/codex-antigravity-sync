@@ -237,6 +237,76 @@ class TestMultiAgentSync(unittest.TestCase):
             self.assertIn("Kimi Code", codex_ctx)
             self.assertIn("DeepSeek Harness", codex_ctx)
 
+            # 5. Immediately firing PromptSync on Codex (same session, no new external changes) -> zero-cost no-op!
+            codex_noop = subprocess.run(
+                [sys.executable, str(SYNC_SCRIPT), "--agent", "codex", "--event", "PromptSync"],
+                input=json.dumps({"session_id": "codex-5555", "cwd": ws}),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual(codex_noop.stdout.strip(), "")
+
+            # 6. Now Codex does a turn (Stop), and an ALREADY-OPEN Antigravity old session (11112222-3333) sends a prompt
+            subprocess.run(
+                [sys.executable, str(SYNC_SCRIPT), "--agent", "codex", "--event", "Stop"],
+                input=json.dumps(
+                    {
+                        "session_id": "codex-5555",
+                        "cwd": ws,
+                        "stop_hook_active": False,
+                        "last_assistant_message": "Codex completed API migration.",
+                    }
+                ),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            agy_delta = subprocess.run(
+                [sys.executable, str(SYNC_SCRIPT), "--agent", "agy", "--event", "PromptSync"],
+                input=json.dumps({"conversationId": "11112222-3333", "cwd": ws, "workspacePaths": [ws]}),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            agy_delta_msg = json.loads(agy_delta.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("Cross-Agent Incremental Sync", agy_delta_msg)
+            self.assertIn("Codex completed API migration.", agy_delta_msg)
+            # Must NOT echo Antigravity's own old entry back!
+            self.assertNotIn("Built parser in app.py.", agy_delta_msg)
+
+            # 7. Next PreInvocation inside the SAME Antigravity turn -> instant {} no-op!
+            agy_noop = subprocess.run(
+                [sys.executable, str(SYNC_SCRIPT), "--agent", "agy", "--event", "PromptSync"],
+                input=json.dumps({"conversationId": "11112222-3333", "cwd": ws, "workspacePaths": [ws]}),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual(json.loads(agy_noop.stdout), {})
+
+            # 8. Brand-new (very old pre-existing) Kimi session with NO watermark yet -> automatic one-time catch-up!
+            old_kimi = subprocess.run(
+                [sys.executable, str(SYNC_SCRIPT), "--agent", "kimi", "--event", "PromptSync"],
+                input=json.dumps({"sessionId": "ancient-kimi-0001", "cwd": ws}),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            old_kimi_msg = json.loads(old_kimi.stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("Cross-Agent Catch-Up Sync", old_kimi_msg)
+            self.assertIn("Codex completed API migration.", old_kimi_msg)
+
+            # Second turn in that same ancient Kimi session with no external changes -> empty no-op!
+            old_kimi_noop = subprocess.run(
+                [sys.executable, str(SYNC_SCRIPT), "--agent", "kimi", "--event", "PromptSync"],
+                input=json.dumps({"sessionId": "ancient-kimi-0001", "cwd": ws}),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual(old_kimi_noop.stdout.strip(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

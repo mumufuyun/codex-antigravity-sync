@@ -158,6 +158,9 @@ class KimiCodeAdapter(BaseAdapter):
             ensure_ascii=False,
         )
 
+    def format_prompt_sync(self, context_text: Optional[str]) -> Optional[str]:
+        return self.format_session_start(context_text)
+
     def _kimi_home(self, home: Path) -> Path:
         return home / ".kimi-code"
 
@@ -166,11 +169,16 @@ class KimiCodeAdapter(BaseAdapter):
 
     def _build_toml_hooks_block(self, sync_script: Path) -> str:
         start_cmd = f"python3 {sync_script} --agent kimi --event SessionStart"
+        prompt_cmd = f"python3 {sync_script} --agent kimi --event PromptSync"
         stop_cmd = f"python3 {sync_script} --agent kimi --event Stop"
         return (
             "[[hooks]]\n"
             'event = "SessionStart"\n'
             f'command = "{start_cmd}"\n'
+            "timeout = 10\n\n"
+            "[[hooks]]\n"
+            'event = "UserPromptSubmit"\n'
+            f'command = "{prompt_cmd}"\n'
             "timeout = 10\n\n"
             "[[hooks]]\n"
             'event = "Stop"\n'
@@ -235,7 +243,11 @@ class KimiCodeAdapter(BaseAdapter):
             results.append(CheckResult("Kimi Code config.toml hooks", "FAIL", "config.toml missing"))
         else:
             txt = cfg_path.read_text(encoding="utf-8", errors="ignore")
-            ok = "--agent kimi --event SessionStart" in txt and "--agent kimi --event Stop" in txt
+            ok = (
+                "--agent kimi --event SessionStart" in txt
+                and "--agent kimi --event PromptSync" in txt
+                and "--agent kimi --event Stop" in txt
+            )
             results.append(CheckResult("Kimi Code config.toml hooks", "OK" if ok else "FAIL", str(cfg_path)))
 
         agents_ok = agents_path.exists() and (
