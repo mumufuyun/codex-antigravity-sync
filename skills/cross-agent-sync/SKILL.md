@@ -1,31 +1,27 @@
 ---
 name: cross-agent-sync
 description: >-
-  Install, verify, initialize, and manage bidirectional session and memory
-  synchronization between OpenAI Codex (Desktop App / CLI) and Google
-  Antigravity via workspace `.agent-context/` files and global lifecycle hooks.
+  Install, verify, initialize, and extend multi-agent session and memory
+  synchronization across Antigravity, Codex, Kimi Code, DeepSeek Harness, and
+  custom coding agent adapters.
 ---
 
-# Cross-Agent Sync Setup & Operations (`cross-agent-sync`)
+# Cross-Agent Sync Setup & Adapter Extension (`cross-agent-sync`)
 
 This skill mirrors the root [`SKILL.md`](../../SKILL.md) for skill loaders that scan nested `skills/<name>/SKILL.md` directories.
 
-## Quick Commands
-
-Run from the repository root:
-
 ```bash
-# Install globally for Antigravity + Codex
+# Detect installed agents on this machine
+python3 scripts/install.py --list
+
+# Auto-install for all detected agents (or specify --agents agy,codex,kimi,dsh)
 python3 scripts/install.py
 
-# Check installation, JSON configs, and Codex trust state
+# Verify installation health
 python3 scripts/install.py --doctor
 
-# Initialize `.agent-context/` in any workspace
-python3 ~/.agent-sync/sync_context.py --init /path/to/workspace
-
-# Cleanly remove global hooks, plugin, and rules block
+# Uninstall cleanly
 python3 scripts/install.py --uninstall
 ```
 
-See the root [`SKILL.md`](../../SKILL.md) and [`README.md`](../../README.md) for the full architecture and Codex Desktop App trust instructions.
+To wire up an additional agent tool (e.g. Claude Code, Cursor, WorkBuddy, OpenCode), follow [`docs/ADDING_ADAPTERS.md`](../../docs/ADDING_ADAPTERS.md) and [`SKILL.md`](../../SKILL.md).

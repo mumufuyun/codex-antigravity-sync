@@ -3,20 +3,20 @@ name: handoff
 description: >-
   Update the shared workspace handoff state in `.agent-context/HANDOFF.md` and
   `.agent-context/DECISIONS.md` so the user can seamlessly switch between
-  Codex (Desktop App / CLI) and Antigravity without losing context. Use when
-  the user asks to hand off, sync context/state, switch to Codex or
-  Antigravity, or after completing a major milestone.
+  multiple AI coding agents (Antigravity, Codex, Kimi Code, DeepSeek Harness,
+  etc.) without losing context. Use when the user asks to hand off, sync
+  context/state, switch tools, or after completing a major milestone.
 ---
 
 # Cross-Agent Handoff (`handoff`)
 
-Use this skill to synchronize the current project's working state between **Codex** and **Antigravity** via `.agent-context/`.
+Use this skill to synchronize the current project's working state across all connected AI agents via `.agent-context/`.
 
 ## Steps
 
 1. **Inspect current shared state**:
    - Check if `.agent-context/HANDOFF.md` and `.agent-context/RECENT_ACTIVITY.md` exist in the current workspace root.
-   - Read `.agent-context/HANDOFF.md` first so you preserve still-valid goals or pending items from the other tool.
+   - Read `.agent-context/HANDOFF.md` first so you preserve still-valid goals or pending items from other tools.
    - If the directory is a Git repo, check `git status --short`; otherwise inspect recently modified files relevant to the current task.
 
 2. **Update `.agent-context/HANDOFF.md`** (create `.agent-context/` if missing):
@@ -26,7 +26,7 @@ Use this skill to synchronize the current project's working state between **Code
    # Agent Handoff State
 
    - **Last Updated**: YYYY-MM-DD HH:MM
-   - **Last Active Tool**: Antigravity (or Codex)
+   - **Last Active Tool**: <Antigravity / Codex / Kimi Code / DeepSeek Harness / ...>
    - **Current Goal**: <1-2 sentences describing the active objective>
 
    ## 已完成进展 / Completed Progress

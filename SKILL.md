@@ -1,54 +1,69 @@
 ---
 name: codex-antigravity-sync
 description: >-
-  Set up, diagnose, initialize, and operate bidirectional session and memory
-  synchronization between OpenAI Codex (Desktop App / CLI) and Google
-  Antigravity. Use when the user wants to install cross-agent context sync,
-  check hook health, initialize `.agent-context/` in a workspace, or hand off
-  active work between Codex and Antigravity.
+  Universal multi-agent session and memory synchronization skill & hook hub
+  across Antigravity, OpenAI Codex (Desktop App / CLI), Kimi Code, DeepSeek
+  Harness, and any custom coding agent. Use when a user wants to connect
+  multiple AI coding agents on their machine, install or diagnose cross-agent
+  hooks, initialize `.agent-context/`, hand off work between tools, or extend
+  the adapter architecture to a new agent tool.
 ---
 
-# Codex <-> Antigravity Session & Memory Sync
+# Multi-Agent Session & Memory Sync (`codex-antigravity-sync`)
 
-Keep context, decisions, and recent activity aligned when switching back and forth between **OpenAI Codex (Desktop App / CLI)** and **Google Antigravity** on the same workspace.
+Keep active context, architectural decisions, and recent turn history aligned whenever you switch between multiple AI coding agents on the same workspace.
 
-## Architecture
+## Built-in Supported Agents
 
-Instead of mirroring proprietary raw chat histories, this skill decouples working memory into a human-readable `.agent-context/` directory inside each active workspace, powered by two layers:
+| Adapter Key | Tool | Auto-Detection | Sync Capabilities |
+| :--- | :--- | :--- | :--- |
+| `agy` (`antigravity`) | **Google Antigravity** | `~/.gemini/config` or `~/.gemini/antigravity` | Native global plugin (`SessionStart` + `Stop` + `AGENTS.md` + `handoff` skill) |
+| `codex` | **OpenAI Codex (Desktop / CLI)** | `~/.codex` | `~/.codex/hooks.json` (`SessionStart` + `Stop`) + `AGENTS.md` + `handoff` skill |
+| `kimi` (`kimi-code`) | **Kimi Code (Desktop / CLI)** | `~/.kimi-code` | `~/.kimi-code/config.toml` `[[hooks]]` (`SessionStart` + `Stop` + `wire.jsonl` parser) + `AGENTS.md` + `handoff` skill |
+| `dsh` (`deepseek-harness`) | **DeepSeek Harness (Desktop / CLI)** | `~/.dsh` | Built-in `@deepseek-ai/dsh-hooks-codex` via `cordis.patch.yml` + `~/.dsh/hooks.json` + `AGENTS.md` + `handoff` skill |
 
-1. **Curated Handoff Layer (Manual / Milestone)**:
-   - `.agent-context/HANDOFF.md` — concise active state (goal, completed progress, key decisions & rationale, blockers, exact next steps).
-   - `.agent-context/DECISIONS.md` — append-only durable decision log.
-2. **Automatic Fallback Layer (Lifecycle Hooks)**:
-   - `.agent-context/RECENT_ACTIVITY.md` — automatically updated on every `Stop` turn from both Codex and Antigravity, recording user intent, summary, and recently edited files (works with or without Git, including 400k+ file directories via transcript tool-call extraction + time-budgeted newest-dir-first scanning).
-   - Automatic `SessionStart` injection feeds `HANDOFF.md` and recent activity into new sessions on both tools.
+## Workflow 1: Connect Supported Agents on a User's Machine
 
-## Quick Commands
-
-Run from this skill's directory (or repository root):
+Run from this skill's repository root:
 
 ```bash
-# 1. Install globally for both Antigravity and Codex
+# 1. Inspect which supported agents are detected on this machine
+python3 scripts/install.py --list
+
+# 2. Install globally for all auto-detected agents (non-destructive merge)
 python3 scripts/install.py
 
-# 2. Verify installation, JSON schemas, and Codex hook trust status
+# Or choose specific tools explicitly:
+python3 scripts/install.py --agents agy,codex,kimi,dsh
+
+# 3. Verify every installed adapter, JSON/TOML/YAML config, and Codex trust state
 python3 scripts/install.py --doctor
 
-# 3. Initialize `.agent-context/` templates in a specific workspace
+# 4. Initialize `.agent-context/` templates in a specific workspace (optional; Stop hook also creates it automatically)
 python3 ~/.agent-sync/sync_context.py --init /path/to/workspace
 
-# 4. Cleanly uninstall global hooks, plugin, and rules block
+# 5. Cleanly uninstall global hooks, rules blocks, and skills
 python3 scripts/install.py --uninstall
 ```
 
-## Post-Install Checklist
+### Post-Install Steps by Tool
+- **Codex Desktop App**: Open **Settings -> Hooks** and approve `~/.codex/hooks.json` (`SessionStart` + `Stop`). Keep Codex in **Local** mode (not isolated Worktree mode) when switching back and forth.
+- **Antigravity**: Auto-loads `~/.gemini/config/plugins/cross-agent-sync/` on the next session.
+- **Kimi Code**: Open a new session (or restart Kimi Code) so `~/.kimi-code/config.toml` `[[hooks]]` activates.
+- **DeepSeek Harness**: Restart DeepSeek Harness so `cordis.patch.yml` loads `@deepseek-ai/dsh-hooks-codex`.
 
-1. **Codex Desktop App Trust Gate**: Open **Codex Desktop App -> Settings -> Hooks** and approve the newly added `~/.codex/hooks.json` entries (`SessionStart` and `Stop`).
-2. **Use Local Mode in Codex**: Keep Codex in **Local** workspace mode (not isolated **Worktree** mode) when frequently switching with Antigravity so both tools read/write the exact same files.
-3. **Antigravity Plugin**: `~/.gemini/config/plugins/cross-agent-sync/` is discovered and enabled automatically on the next session.
+## Workflow 2: Help a User Extend This Architecture to a New Agent Tool
 
-## Daily Workflow
+When a user asks to connect an agent not yet in `scripts/adapters/` (for example **Claude Code**, **Cursor**, **WorkBuddy**, **OpenCode**, or **Gemini CLI**):
 
-- **Ad-hoc switches**: Just switch tools and start a new thread — `SessionStart` automatically injects `.agent-context/HANDOFF.md` and `.agent-context/RECENT_ACTIVITY.md`.
-- **Milestone handoffs**: Say *"handoff"*, *"sync state"*, or *"同步状态"* to trigger the bundled `handoff` skill (`skills/handoff/SKILL.md`), which refines `.agent-context/HANDOFF.md` and appends major choices to `.agent-context/DECISIONS.md`.
-- **Resuming an already-open thread**: Ask the agent to read `.agent-context/HANDOFF.md` and `.agent-context/RECENT_ACTIVITY.md` before continuing.
+1. Read [`docs/ADDING_ADAPTERS.md`](./docs/ADDING_ADAPTERS.md) and [`scripts/adapters/base.py`](./scripts/adapters/base.py).
+2. Inspect the user's local installation of the new tool to verify its real config paths, global rules path, skills path, and hook `stdin`/`stdout` schema (never guess schemas if the tool is installed locally).
+3. Implement a new adapter class in `scripts/adapters/<tool>.py` subclassing `BaseAdapter` (start with Tier 1 `AGENTS.md` + `handoff` skill if hooks are unavailable; implement Tier 2 `SessionStart` + `Stop` if hooks are supported).
+4. Register the new adapter in `scripts/adapters/__init__.py` and add its config directory to `FORBIDDEN_PREFIXES` in `scripts/sync_context.py`.
+5. Add an isolated test in `tests/test_sync.py`, run `python3 -m unittest discover -s tests -v`, then install with `python3 scripts/install.py --agents <tool>` and verify with `--doctor`.
+
+## Workflow 3: Daily Cross-Agent Usage
+
+- **Ad-hoc switches**: Just switch tools and open a new session — `SessionStart` injects `.agent-context/HANDOFF.md` and the latest 5 turns from `.agent-context/RECENT_ACTIVITY.md`.
+- **Milestone handoffs**: Say *"handoff"* / *"sync state"* / *"同步状态"* to invoke the bundled `handoff` skill (`skills/handoff/SKILL.md`), updating `.agent-context/HANDOFF.md` and `.agent-context/DECISIONS.md`.
+- **Resuming an already-open thread**: Ask the agent to read `.agent-context/HANDOFF.md` and `.agent-context/RECENT_ACTIVITY.md` first.

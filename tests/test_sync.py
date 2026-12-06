@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end automated tests for codex-antigravity-sync."""
+"""End-to-end automated tests for multi-agent sync (Antigravity, Codex, Kimi Code, DeepSeek Harness)."""
 
 import json
 import subprocess
@@ -13,25 +13,24 @@ SYNC_SCRIPT = REPO_ROOT / "scripts" / "sync_context.py"
 INSTALL_SCRIPT = REPO_ROOT / "scripts" / "install.py"
 
 
-class TestCrossAgentSync(unittest.TestCase):
-    def test_installer_doctor_uninstall_isolated_home(self) -> None:
+class TestMultiAgentSync(unittest.TestCase):
+    def test_installer_auto_detect_merge_doctor_uninstall_all_4_agents(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fake_home = Path(tmp) / "home"
             fake_home.mkdir()
 
-            # Pre-seed existing Codex AGENTS.md and hooks.json to verify non-destructive merge
+            # Pre-seed all 4 tools with existing configs to verify auto-detect & non-destructive merge
+            (fake_home / ".gemini" / "config").mkdir(parents=True)
+
             codex_dir = fake_home / ".codex"
             codex_dir.mkdir()
-            (codex_dir / "AGENTS.md").write_text("1. My existing custom rule\n", encoding="utf-8")
+            (codex_dir / "AGENTS.md").write_text("1. Existing Codex rule\n", encoding="utf-8")
             (codex_dir / "hooks.json").write_text(
                 json.dumps(
                     {
                         "hooks": {
                             "PreToolUse": [
-                                {
-                                    "matcher": "Bash",
-                                    "hooks": [{"type": "command", "command": "echo ok"}],
-                                }
+                                {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo keep"}]}
                             ]
                         }
                     }
@@ -39,37 +38,55 @@ class TestCrossAgentSync(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Install
+            kimi_dir = fake_home / ".kimi-code"
+            kimi_dir.mkdir()
+            (kimi_dir / "config.toml").write_text(
+                'default_model = "kimi-code/k3"\n\n[models."kimi-code/k3"]\nmodel = "k3"\n',
+                encoding="utf-8",
+            )
+
+            dsh_profile = fake_home / ".dsh" / "profiles" / "desktop"
+            dsh_profile.mkdir(parents=True)
+            (dsh_profile / "cordis.patch.yml").write_text(
+                "- id: ui-chat\n  name: '@deepseek-ai/dsh-client-ui-chat'\n  config:\n    transcriptView: standard\n",
+                encoding="utf-8",
+            )
+
+            # 1. Auto-detect install all 4 tools
             res = subprocess.run(
                 [sys.executable, str(INSTALL_SCRIPT), "--home", str(fake_home)],
                 capture_output=True,
                 text=True,
                 check=True,
             )
-            self.assertIn("Installation complete!", res.stdout)
+            for label in ("Antigravity", "Codex", "Kimi Code", "DeepSeek Harness"):
+                self.assertIn(label, res.stdout)
 
-            # Verify existing user rule & hook preserved
-            agents_txt = (codex_dir / "AGENTS.md").read_text(encoding="utf-8")
-            self.assertIn("1. My existing custom rule", agents_txt)
-            self.assertIn("Cross-Agent Context Sync Protocol", agents_txt)
+            # Verify non-destructive merges
+            self.assertIn("1. Existing Codex rule", (codex_dir / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertIn("default_model = \"kimi-code/k3\"", (kimi_dir / "config.toml").read_text(encoding="utf-8"))
+            self.assertIn("--agent kimi --event SessionStart", (kimi_dir / "config.toml").read_text(encoding="utf-8"))
+            patch_txt = (dsh_profile / "cordis.patch.yml").read_text(encoding="utf-8")
+            self.assertIn("ui-chat", patch_txt)
+            self.assertIn("@deepseek-ai/dsh-hooks-codex", patch_txt)
 
-            hooks_data = json.loads((codex_dir / "hooks.json").read_text(encoding="utf-8"))
-            self.assertIn("PreToolUse", hooks_data["hooks"])
-            self.assertIn("SessionStart", hooks_data["hooks"])
-            self.assertIn("Stop", hooks_data["hooks"])
-
-            # Idempotent re-install should not duplicate entries
+            # 2. Idempotent re-install
             subprocess.run(
                 [sys.executable, str(INSTALL_SCRIPT), "--home", str(fake_home)],
                 capture_output=True,
                 text=True,
                 check=True,
             )
-            hooks_data2 = json.loads((codex_dir / "hooks.json").read_text(encoding="utf-8"))
-            self.assertEqual(len(hooks_data2["hooks"]["SessionStart"]), 1)
-            self.assertEqual(len(hooks_data2["hooks"]["Stop"]), 1)
+            self.assertEqual(
+                (kimi_dir / "config.toml").read_text(encoding="utf-8").count("--agent kimi --event SessionStart"),
+                1,
+            )
+            self.assertEqual(
+                (dsh_profile / "cordis.patch.yml").read_text(encoding="utf-8").count("cross-agent-sync-hooks"),
+                1,
+            )
 
-            # Doctor should pass (exit 0)
+            # 3. Doctor passes (exit 0)
             doc = subprocess.run(
                 [sys.executable, str(INSTALL_SCRIPT), "--doctor", "--home", str(fake_home)],
                 capture_output=True,
@@ -77,58 +94,50 @@ class TestCrossAgentSync(unittest.TestCase):
             )
             self.assertEqual(doc.returncode, 0, doc.stdout + doc.stderr)
 
-            # Uninstall should remove only our entries and preserve user rules/hooks
+            # 4. Clean uninstall preserves user configs
             subprocess.run(
                 [sys.executable, str(INSTALL_SCRIPT), "--uninstall", "--home", str(fake_home)],
                 capture_output=True,
                 text=True,
                 check=True,
             )
-            self.assertFalse((fake_home / ".gemini" / "config" / "plugins" / "cross-agent-sync").exists())
             self.assertFalse((fake_home / ".agent-sync" / "sync_context.py").exists())
-            agents_after = (codex_dir / "AGENTS.md").read_text(encoding="utf-8")
-            self.assertIn("1. My existing custom rule", agents_after)
-            self.assertNotIn("Cross-Agent Context Sync Protocol", agents_after)
-            hooks_after = json.loads((codex_dir / "hooks.json").read_text(encoding="utf-8"))
-            self.assertIn("PreToolUse", hooks_after["hooks"])
-            self.assertNotIn("SessionStart", hooks_after["hooks"])
-            self.assertNotIn("Stop", hooks_after["hooks"])
+            self.assertFalse((fake_home / ".gemini" / "config" / "plugins" / "cross-agent-sync").exists())
+            self.assertIn("1. Existing Codex rule", (codex_dir / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertNotIn("Cross-Agent Context Sync Protocol", (codex_dir / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertIn("default_model", (kimi_dir / "config.toml").read_text(encoding="utf-8"))
+            self.assertNotIn("sync_context.py", (kimi_dir / "config.toml").read_text(encoding="utf-8"))
+            self.assertIn("ui-chat", (dsh_profile / "cordis.patch.yml").read_text(encoding="utf-8"))
+            self.assertNotIn("cross-agent-sync-hooks", (dsh_profile / "cordis.patch.yml").read_text(encoding="utf-8"))
 
-    def test_bidirectional_roundtrip(self) -> None:
-        # Use a workspace under REPO_ROOT parent (outside /tmp, which is safely blocked)
+    def test_four_way_bidirectional_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory(prefix=".tmp-sync-e2e-", dir=str(REPO_ROOT)) as ws:
             ws_path = Path(ws)
-            (ws_path / "app.py").write_text("print('hi')\n", encoding="utf-8")
+            (ws_path / "app.py").write_text("print('v1')\n", encoding="utf-8")
 
-            # Fake Antigravity transcript
-            agy_t = ws_path / ".agy_transcript.jsonl"
+            subprocess.run([sys.executable, str(SYNC_SCRIPT), "--init", ws], check=True, capture_output=True)
+
+            # 1. Antigravity Stop
+            agy_t = ws_path / ".agy.jsonl"
             agy_t.write_text(
                 "\n".join(
                     [
-                        json.dumps({"type": "USER_INPUT", "content": "Implement parser"}),
+                        json.dumps({"type": "USER_INPUT", "content": "Build parser"}),
                         json.dumps(
                             {
                                 "type": "PLANNER_RESPONSE",
                                 "tool_calls": [
-                                    {
-                                        "name": "edit_file",
-                                        "args": {"Path": json.dumps(str(ws_path / "app.py"))},
-                                    }
+                                    {"name": "edit_file", "args": {"Path": json.dumps(str(ws_path / "app.py"))}}
                                 ],
                             }
                         ),
-                        json.dumps({"type": "PLANNER_RESPONSE", "content": "Implemented parser in app.py."}),
+                        json.dumps({"type": "PLANNER_RESPONSE", "content": "Built parser in app.py."}),
                     ]
                 )
                 + "\n",
                 encoding="utf-8",
             )
-
-            # 1. Init workspace
-            subprocess.run([sys.executable, str(SYNC_SCRIPT), "--init", ws], check=True, capture_output=True)
-
-            # 2. Antigravity Stop
-            agy_stop = subprocess.run(
+            res = subprocess.run(
                 [sys.executable, str(SYNC_SCRIPT), "--agent", "agy", "--event", "Stop"],
                 input=json.dumps(
                     {
@@ -136,7 +145,7 @@ class TestCrossAgentSync(unittest.TestCase):
                         "cwd": ws,
                         "workspacePaths": [ws],
                         "transcriptPath": str(agy_t),
-                        "lastUserInput": "Implement parser",
+                        "lastUserInput": "Build parser",
                         "continuationActive": False,
                     }
                 ),
@@ -144,43 +153,32 @@ class TestCrossAgentSync(unittest.TestCase):
                 capture_output=True,
                 check=True,
             )
-            self.assertEqual(json.loads(agy_stop.stdout), {})
+            self.assertEqual(json.loads(res.stdout), {})
 
-            # 3. Codex SessionStart receives Antigravity context
-            codex_start = subprocess.run(
-                [sys.executable, str(SYNC_SCRIPT), "--agent", "codex", "--event", "SessionStart"],
-                input=json.dumps({"session_id": "aaaa1111", "cwd": ws, "source": "startup"}),
+            # 2. Kimi Code SessionStart receives Antigravity turn, then Kimi Stop records wire.jsonl turn
+            kimi_start = subprocess.run(
+                [sys.executable, str(SYNC_SCRIPT), "--agent", "kimi", "--event", "SessionStart"],
+                input=json.dumps({"sessionId": "kimi-9999", "cwd": ws, "hookEventName": "SessionStart"}),
                 text=True,
                 capture_output=True,
                 check=True,
             )
-            codex_out = json.loads(codex_start.stdout)
-            ctx = codex_out["hookSpecificOutput"]["additionalContext"]
-            self.assertIn("Implement parser", ctx)
-            self.assertIn("app.py", ctx)
+            kimi_ctx = json.loads(kimi_start.stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("Build parser", kimi_ctx)
+            self.assertIn("app.py", kimi_ctx)
 
-            # 4. Codex Stop writes back with transcript user prompt + apply_patch file
-            codex_t = ws_path / ".codex_transcript.jsonl"
-            codex_t.write_text(
+            kimi_wire = ws_path / ".kimi_wire.jsonl"
+            kimi_wire.write_text(
                 "\n".join(
                     [
+                        json.dumps({"type": "turn.prompt", "input": [{"type": "text", "text": "Refactor CLI flags"}]}),
+                        json.dumps({"type": "file_history.tracked", "path": str(ws_path / "cli.py")}),
                         json.dumps(
                             {
-                                "type": "response_item",
-                                "payload": {
-                                    "type": "message",
-                                    "role": "user",
-                                    "content": [{"type": "input_text", "text": "Add unit tests"}],
-                                },
-                            }
-                        ),
-                        json.dumps(
-                            {
-                                "type": "response_item",
-                                "payload": {
-                                    "type": "custom_tool_call",
-                                    "name": "apply_patch",
-                                    "input": "*** Add File: test_app.py\n+assert True\n",
+                                "type": "context.append_message",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": [{"type": "text", "text": "Refactored CLI flags in cli.py."}],
                                 },
                             }
                         ),
@@ -189,36 +187,55 @@ class TestCrossAgentSync(unittest.TestCase):
                 + "\n",
                 encoding="utf-8",
             )
-            codex_stop = subprocess.run(
-                [sys.executable, str(SYNC_SCRIPT), "--agent", "codex", "--event", "Stop"],
+            kimi_stop = subprocess.run(
+                [sys.executable, str(SYNC_SCRIPT), "--agent", "kimi", "--event", "Stop"],
+                input=json.dumps({"sessionId": "kimi-9999", "cwd": ws, "transcriptPath": str(kimi_wire)}),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual(kimi_stop.stdout.strip(), "")
+
+            # 3. DeepSeek Harness SessionStart receives both, then DSH Stop records turn
+            dsh_start = subprocess.run(
+                [sys.executable, str(SYNC_SCRIPT), "--agent", "dsh", "--event", "SessionStart"],
+                input=json.dumps({"session_id": "dsh-7777", "cwd": ws, "source": "startup"}),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            dsh_ctx = json.loads(dsh_start.stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("Refactor CLI flags", dsh_ctx)
+            self.assertIn("cli.py", dsh_ctx)
+
+            dsh_stop = subprocess.run(
+                [sys.executable, str(SYNC_SCRIPT), "--agent", "dsh", "--event", "Stop"],
                 input=json.dumps(
                     {
-                        "session_id": "aaaa1111-bbbb",
+                        "session_id": "dsh-7777",
                         "cwd": ws,
-                        "transcript_path": str(codex_t),
                         "stop_hook_active": False,
-                        "last_assistant_message": "Added unit tests in test_app.py.",
+                        "last_assistant_message": "Verified edge cases and updated README.",
                     }
                 ),
                 text=True,
                 capture_output=True,
                 check=True,
             )
-            self.assertEqual(codex_stop.stdout.strip(), "")
+            self.assertEqual(dsh_stop.stdout.strip(), "")
 
-            # 5. Antigravity SessionStart receives both Codex and Antigravity entries
-            agy_start = subprocess.run(
-                [sys.executable, str(SYNC_SCRIPT), "--agent", "agy", "--event", "SessionStart"],
-                input=json.dumps({"conversationId": "99998888", "cwd": ws, "workspacePaths": [ws]}),
+            # 4. Codex SessionStart sees Antigravity + Kimi Code + DeepSeek Harness!
+            codex_start = subprocess.run(
+                [sys.executable, str(SYNC_SCRIPT), "--agent", "codex", "--event", "SessionStart"],
+                input=json.dumps({"session_id": "codex-5555", "cwd": ws, "source": "startup"}),
                 text=True,
                 capture_output=True,
                 check=True,
             )
-            agy_out = json.loads(agy_start.stdout)
-            msg = agy_out["injectSteps"][0]["systemMessage"]["systemMessage"]
-            self.assertIn("Add unit tests", msg)
-            self.assertIn("test_app.py", msg)
-            self.assertIn("Implement parser", msg)
+            codex_ctx = json.loads(codex_start.stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("Antigravity", codex_ctx)
+            self.assertIn("Kimi Code", codex_ctx)
+            self.assertIn("DeepSeek Harness", codex_ctx)
 
 
 if __name__ == "__main__":

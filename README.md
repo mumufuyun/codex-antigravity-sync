@@ -1,10 +1,24 @@
 # codex-antigravity-sync
 
-> 在 **OpenAI Codex (Desktop App / CLI)** 与 **Google Antigravity** 之间实现零依赖、低心智负担的**跨 Agent 会话与记忆双向同步**。
+> 面向多 AI Coding Agent（**Antigravity · Codex · Kimi Code · DeepSeek Harness · 可扩展任意新工具**）的零依赖、星型总线**会话与记忆双向同步 Skill 与 Hooks 套件**。
 
-当你同时在 **Codex** 和 **Antigravity** 两个工具里交替推进同一个工作区时，最常见的问题是“聊着聊着突然切去另一边，另一边完全不知道刚才做了什么、为什么这么改、动了哪些文件”。
+当你同时在多个 AI Agent 工具里交替推进同一个工作区时，最常见的问题是“聊着聊着突然切去另一个工具，另一边完全不知道刚才做了什么、为什么这么改、动了哪些文件”。
 
-本项目不强行镜像两套底层格式完全不同的原始聊天日志，而是把工作上下文抽离为每个项目根目录下的纯 Markdown **外置共享大脑（`.agent-context/`）**，配合**双端全局 Lifecycle Hooks + 共享规则 + `handoff` Skill**，实现**“手动精炼 + 自动兜底”的双保险对齐**。
+本项目采用 **星型总线（Hub-and-Spoke）+ Adapter 插件化架构**：
+- **中心共享状态（Hub）**：每个项目根目录下的纯 Markdown 目录 `.agent-context/`（`HANDOFF.md` + `DECISIONS.md` + `RECENT_ACTIVITY.md`），搭配统一核心引擎 `~/.agent-sync/sync_context.py`。
+- **薄适配器（Spokes）**：每个工具只需一个独立 Adapter 接入 `SessionStart`（开场注入）+ `Stop`（自动留痕）+ 全局规则 + `handoff` Skill，新增第 $N$ 个工具的复杂度是 **$O(1)$**。
+- **开箱即用 + AI 自助扩展**：仓库自带标准 `SKILL.md` 和 `docs/ADDING_ADAPTERS.md`，其他用户既可以一键自动探测安装本机已装工具，也可以直接让自己的 Agent 读取 `SKILL.md` 为尚未内置的新工具（如 Claude Code、Cursor、WorkBuddy、OpenCode 等）自动编写 Adapter 接入同一套总线。
+
+---
+
+## 内置支持的工具
+
+| Adapter | 工具 | 自动探测路径 | 接入方式 |
+| :--- | :--- | :--- | :--- |
+| `agy` | **Google Antigravity** | `~/.gemini/config` | 原生全局插件 `~/.gemini/config/plugins/cross-agent-sync/`（`hooks.json` + `rules/AGENTS.md` + `handoff` Skill） |
+| `codex` | **OpenAI Codex (Desktop / CLI)** | `~/.codex` | `~/.codex/hooks.json` + `~/.codex/AGENTS.md` + `~/.codex/skills/handoff/` |
+| `kimi` | **Kimi Code (Desktop / CLI)** | `~/.kimi-code` | `~/.kimi-code/config.toml` `[[hooks]]`（含 `wire.jsonl` 解析）+ `~/.kimi-code/AGENTS.md` + `~/.kimi-code/skills/handoff/` |
+| `dsh` | **DeepSeek Harness (Desktop / CLI)** | `~/.dsh` | 内置 `@deepseek-ai/dsh-hooks-codex`（写入 `cordis.patch.yml`）+ `~/.dsh/hooks.json` + `~/.dsh/AGENTS.md` + `~/.dsh/skills/handoff/` |
 
 ---
 
@@ -16,111 +30,78 @@
           │  ├── HANDOFF.md         (阶段交接单 · 手动/Skill) │
           │  ├── DECISIONS.md       (关键决策 · 只追加)      │
           │  └── RECENT_ACTIVITY.md (近期轨迹 · Hooks 自动)  │
-          └───────────────▲────────────────▲─────────────┘
-                          │                │
-         SessionStart(读) │ Stop(写)        │ SessionStart(读) / Stop(写)
-                          │                │
-         ┌────────────────┴─────┐    ┌─────┴────────────────┐
-         │   Antigravity 全局插件  │    │  Codex Desktop / CLI  │
-         │ ~/.gemini/config/    │    │ ~/.codex/hooks.json   │
-         │   plugins/           │    │ ~/.codex/AGENTS.md    │
-         │   cross-agent-sync/  │    │ ~/.codex/skills/      │
-         └──────────────────────┘    └──────────────────────┘
-                          ▲                ▲
-                          └───────┬────────┘
-                                  │
+          └──────────────────────▲───────────────────────┘
+                                 │
                    ~/.agent-sync/sync_context.py
-               (零外部依赖 · Python 3.9+ 标准库 · 文件锁)
+               (核心总线 · Python 3.9+ 标准库 · 文件锁)
+                                 │
+          ┌─────────────┬────────┴────────┬──────────────┐
+          ▼             ▼                 ▼              ▼
+    Antigravity       Codex           Kimi Code   DeepSeek Harness   (+ 自定义 Adapter)
+   (native plugin) (hooks.json)  (config.toml)   (dsh-hooks-codex)
 ```
 
 ### 特性亮点
-- **双保险不漏上下文**：
-  - **忘了总结直接切走时**：每轮对话结束（`Stop` Hook），自动提取本轮用户请求、处理结论以及刚改动的文件，滚动写入 `.agent-context/RECENT_ACTIVITY.md`（保留最近 10 条）。另一边新开会话（`SessionStart` Hook）自动注入上下文。
-  - **阶段性收尾时**：喊一句“同步状态 / handoff”，触发双端通用的 `handoff` Skill，把核心决策与原因精炼写入 `.agent-context/HANDOFF.md`。
-- **有 Git / 无 Git 通用，40 万+ 文件超大目录也毫秒级响应**：
-  - 优先直接从本轮会话的工具调用记录（`write_file` / `edit_file` / `apply_patch`）提取改动文件；
+- **手动精炼 + 自动兜底双保险**：
+  - 临时切走忘了总结：`Stop` Hook 自动提取本轮用户请求、结论和改动文件写入 `RECENT_ACTIVITY.md`，另一边新开会话由 `SessionStart` 自动注入。
+  - 重要节点收尾：喊一句“同步状态 / handoff”，触发各端统一的 `handoff` Skill 更新 `HANDOFF.md` 和 `DECISIONS.md`。
+- **有 Git / 无 Git 通用，40 万+ 超大目录毫秒级响应**：
+  - 优先从本轮会话的工具调用 / 文件追踪日志（`write_file` / `edit_file` / `apply_patch` / `file_history.tracked`）直接提取改动路径；
   - 有 Git 走 `git status`；无 Git 走按目录最新修改时间倒序的 0.35 秒限时扫描。
-- **不破坏现有配置**：
-  - 自动合并 `~/.codex/hooks.json`（保留你原有的其他 Hooks）；
-  - 使用锚点注释幂等追加 `~/.codex/AGENTS.md`（保留原有规则，卸载时只清理本工具区块）；
-  - Antigravity 端打包为独立原生插件 `~/.gemini/config/plugins/cross-agent-sync/`，可在设置里一键开关。
-- **安全与容错**：自动跳过 `$HOME`、`/tmp`、系统目录及配置目录；异常静默记入 `~/.agent-sync/error.log`，永不阻断正常对话。
+- **无损合并、幂等安装、干净卸载**：
+  - 所有配置均通过锚点注释或 JSON 精确合并写入，绝不覆盖你原有的 `AGENTS.md`、模型配置、`cordis.patch.yml` 或其他 Hooks。
+- **容错与安全防护**：自动跳过 `$HOME`、`/tmp`、系统目录及各工具自身配置目录；异常静默记录到 `~/.agent-sync/error.log`，永不阻断正常对话。
 
 ---
 
 ## 快速安装
 
-要求：macOS / Linux，Python 3.9+（无需安装任何第三方依赖包）。
-
-### 方式一：克隆并一键安装（推荐）
+要求：macOS / Linux，Python 3.9+（零第三方依赖）。
 
 ```bash
 git clone https://github.com/mumufuyun/codex-antigravity-sync.git
 cd codex-antigravity-sync
+
+# 查看本机自动探测到了哪些受支持工具
+python3 scripts/install.py --list
+
+# 一键安装（默认自动探测本机已安装的工具）
 python3 scripts/install.py
+
+# 或手动指定只安装某几个工具：
+python3 scripts/install.py --agents agy,codex,kimi,dsh
+
+# 运行全链路健康自检
+python3 scripts/install.py --doctor
 ```
 
-### 方式二：作为 Agent Skill 安装
-
-仓库根目录自带标准 `SKILL.md` 及 `skills/` 目录，可直接让你的 Agent 读取并执行安装，或使用 skills CLI 安装后执行 `python3 scripts/install.py`。
-
----
-
-## 首次启用必做（1 步）
-
-1. **在 Codex Desktop App 中信任新 Hooks**：
-   打开 **Codex Desktop App → Settings → Hooks**，批准 `~/.codex/hooks.json` 新增的 `SessionStart` 和 `Stop` 两条规则，然后新开一个会话即生效。
-2. **使用 Local 模式**：
-   在 Codex Desktop App 中请保持 **Local（本地目录）模式**，不要混用隔离的 **Worktree** 模式，确保两边直接读写同一份目录文件。
-3. **运行自检确认一切正常**：
-   ```bash
-   python3 scripts/install.py --doctor
-   ```
+### 各工具首次生效提示
+- **Codex Desktop App**：打开 **Settings → Hooks** 信任 `~/.codex/hooks.json`；频繁切换时保持 **Local** 模式（不要用 Worktree 隔离模式）。
+- **Antigravity**：新开会话自动启用 `cross-agent-sync` 插件（可在 Settings → Plugins 随时开关）。
+- **Kimi Code**：重启或新开会话即生效。
+- **DeepSeek Harness**：重启 DeepSeek Harness 加载 `cordis.patch.yml` 中的 `@deepseek-ai/dsh-hooks-codex` 即生效。
 
 ---
 
-## 日常使用
+## 扩展更多工具（Claude Code / Cursor / WorkBuddy / OpenCode 等）
 
-| 场景 | 做法 |
-| :--- | :--- |
-| **正常推进 / 随时临时切走** | 什么都不用做，`Stop` Hook 会自动把轨迹同步到 `.agent-context/RECENT_ACTIVITY.md`，另一边新开会话通过 `SessionStart` 自动带入。 |
-| **完成里程碑 / 准备正式切换** | 对当前 Agent 说 **“同步一下状态”** 或 **“做个 handoff”**，触发 `handoff` Skill 精炼更新 `.agent-context/HANDOFF.md` 和 `DECISIONS.md`。 |
-| **在已打开的老会话里切回继续** | 说一句 **“先看下另一边刚才做到哪了，再继续”**，Agent 会按全局规则先读取 `.agent-context/` 再动手。 |
-| **手动初始化某个新项目目录** | `python3 ~/.agent-sync/sync_context.py --init /path/to/project` |
-
-> 如果项目本身使用 Git 且不想提交自动轨迹，可在该项目的 `.gitignore` 中加入 `.agent-context/.sync_state.json` 和 `.agent-context/.sync.lock`（甚至整个 `.agent-context/`）。
+因为采用了标准 Adapter 契约，其他用户把本仓库作为 Skill 提供给自己的 Agent 后，可以直接让 Agent 阅读 [`SKILL.md`](./SKILL.md) 和 [`docs/ADDING_ADAPTERS.md`](./docs/ADDING_ADAPTERS.md)，按 5 步规范新增一个 `scripts/adapters/<tool>.py` 即可快速并网。
 
 ---
 
-## 卸载
+## 日常使用 & 卸载
 
-```bash
-python3 scripts/install.py --uninstall
-```
-
-卸载只会移除全局 Hooks、Antigravity 插件、Codex 规则区块与全局 `handoff` 技能，**不会删除**你各个工作区里已经沉淀的 `.agent-context/` 文档。
-
----
-
-## 目录结构
-
-```text
-codex-antigravity-sync/
-├── SKILL.md                          # 主 Skill 入口（安装 / 自检 / 初始化 / 操作指南）
-├── skills/
-│   ├── cross-agent-sync/SKILL.md     # 嵌套路径兼容入口
-│   └── handoff/SKILL.md              # 日常一键交接 Skill
-├── scripts/
-│   ├── sync_context.py               # 双端共享生命周期同步引擎
-│   └── install.py                    # 一键安装 / --doctor 自检 / --uninstall 卸载
-├── templates/
-│   ├── AGENTS_PROTOCOL.md            # 双端共享协作协议模板
-│   ├── HANDOFF.md                    # 交接单模板
-│   └── DECISIONS.md                  # 决策日志模板
-├── tests/
-│   └── test_sync.py                  # 端到端自动化测试
-└── LICENSE                           # MIT
-```
+- **临时切换**：直接切去另一个工具开新会话即可自动承接上下文。
+- **里程碑交接**：说 **“同步一下状态”** 或 **“做个 handoff”**。
+- **老会话中切回继续**：说 **“先看下其他工具刚才做到哪了，再继续”**。
+- **初始化单个工作区**：`python3 ~/.agent-sync/sync_context.py --init /path/to/project`
+- **卸载**：
+  ```bash
+  python3 scripts/install.py --uninstall
+  # 或仅卸载某个工具：
+  python3 scripts/install.py --uninstall --agents kimi
+  ```
+  卸载不会删除任何工作区中已经沉淀的 `.agent-context/` 文档。
 
 ## License
 
