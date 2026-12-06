@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+.agent-context/.sync_state.json
+.agent-context/.sync.lock
